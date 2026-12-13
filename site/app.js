@@ -60,6 +60,7 @@ let queued = false;
 let debounceTimer = null;
 let lastMarkdown = "";
 let restoringHash = false;
+let copyingLink = false;
 let stalledRequest = null;
 const chosen = { preset: "", unknownTags: "" };
 
@@ -136,19 +137,19 @@ async function buildHash() {
   params.set("entities", choices.html_entities ? "1" : "0");
   params.set("escape", choices.escape ? "1" : "0");
   const text = ui.input.value;
-  if (utf8Length(text) > LINK_TEXT_LIMIT) {
-    return { hash: "#" + params.toString(), complete: false };
-  }
-  const plain = new URLSearchParams({ text }).toString();
+  if (utf8Length(text) > LINK_TEXT_LIMIT) return null;
+  params.set("text", text);
+  const plain = params.toString();
+  let encoded = plain;
   if (plain.length > COMPRESS_FROM && "CompressionStream" in window) {
     const packed = await compress(text);
-    if (packed.length < plain.length) {
-      params.set("z", packed);
-      return { hash: "#" + params.toString(), complete: true };
-    }
+    params.delete("text");
+    params.set("z", packed);
+    const compressed = params.toString();
+    if (compressed.length < plain.length) encoded = compressed;
   }
-  params.set("text", text);
-  return { hash: "#" + params.toString(), complete: true };
+  const hash = "#" + encoded;
+  return hash.length <= LINK_HASH_LIMIT ? hash : null;
 }
 
 async function readHash() {
@@ -194,15 +195,6 @@ function flag(value) {
   if (value === "1") return true;
   if (value === "0") return false;
   return null;
-}
-
-async function updateHash() {
-  if (!info) return;
-  const { hash, complete } = await buildHash();
-  if (hash !== location.hash) {
-    history.replaceState(null, "", hash);
-  }
-  return complete;
 }
 
 function fillSelect(select, defaultName, names) {
@@ -364,7 +356,7 @@ function onTimeout(id) {
   showResult({
     error: {
       type: "Timeout",
-      message: `The conversion took more than ${TIMEOUT_MS / 1000} seconds, so the page stopped it. If the input is a real post, copy the link and report it at https://github.com/yyyyyyyan/bbcodex/issues.`,
+      message: `The conversion took more than ${TIMEOUT_MS / 1000} seconds, so the page stopped it. Report a minimal, redacted example at https://github.com/yyyyyyyan/bbcodex/issues.`,
     },
   });
   ui.loadProgress.value = 0;
@@ -385,16 +377,14 @@ function onResult(id, result) {
 
 function scheduleConvert() {
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    convert();
-    updateHash();
-  }, DEBOUNCE_MS);
+  debounceTimer = setTimeout(convert, DEBOUNCE_MS);
 }
 
 function setControlsEnabled(enabled) {
-  for (const control of [ui.profile, ui.preset, ui.unknownTags, ui.escape, ui.copyLink]) {
+  for (const control of [ui.profile, ui.preset, ui.unknownTags, ui.escape]) {
     control.disabled = !enabled;
   }
+  ui.copyLink.disabled = !enabled || copyingLink;
   if (enabled) {
     ui.stored.disabled = profileInfo(ui.profile.value).stored === null;
     ui.htmlEntities.disabled = ui.stored.checked;
@@ -424,7 +414,6 @@ async function onReady(readyInfo) {
   }
   setControlsEnabled(true);
   convert();
-  updateHash();
 }
 
 function showError(error) {
@@ -436,7 +425,7 @@ function showError(error) {
   ui.error.hidden = false;
   let text = `${error.type}: ${error.message}`;
   if (error.traceback) {
-    text += "\n\nThis looks like a bug in bbcodex. Copy the link and report it at https://github.com/yyyyyyyan/bbcodex/issues.\n\n" + error.traceback;
+    text += "\n\nThis looks like a bug in bbcodex. Report a minimal, redacted example at https://github.com/yyyyyyyan/bbcodex/issues.\n\n" + error.traceback;
   }
   ui.error.textContent = text;
 }
@@ -596,11 +585,26 @@ function flash(button, text) {
 }
 
 ui.copyLink.addEventListener("click", async () => {
-  const complete = await updateHash();
-  ui.linkStatus.textContent = complete
-    ? `The link is ${location.href.length.toLocaleString("en-US")} characters long.`
-    : `The BBCode is over ${LINK_TEXT_LIMIT.toLocaleString("en-US")} bytes, so the link holds only the options.`;
-  copy(location.href, ui.copyLink, "Copied");
+  if (copyingLink) return;
+  copyingLink = true;
+  ui.copyLink.disabled = true;
+  ui.linkStatus.textContent = "";
+  try {
+    const hash = await buildHash();
+    if (hash === null) {
+      ui.linkStatus.textContent = "This draft is too large to share as a link. Shorten it and try again.";
+      return;
+    }
+    const shareURL = new URL(location.href);
+    shareURL.hash = hash;
+    ui.linkStatus.textContent = `The link is ${shareURL.href.length.toLocaleString("en-US")} characters long.`;
+    await copy(shareURL.href, ui.copyLink, "Copied");
+  } catch {
+    ui.linkStatus.textContent = "Could not create the share link.";
+  } finally {
+    copyingLink = false;
+    ui.copyLink.disabled = !info;
+  }
 });
 ui.copyMarkdown.addEventListener("click", () => copy(lastMarkdown, ui.copyMarkdown, "Copied"));
 
