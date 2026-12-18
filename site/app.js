@@ -142,19 +142,22 @@ async function buildHash() {
   const plain = params.toString();
   let encoded = plain;
   if (plain.length > COMPRESS_FROM && "CompressionStream" in window) {
-    const packed = await compress(text);
-    params.delete("text");
-    params.set("z", packed);
-    const compressed = params.toString();
-    if (compressed.length < plain.length) encoded = compressed;
+    try {
+      const packed = await compress(text);
+      params.delete("text");
+      params.set("z", packed);
+      const compressed = params.toString();
+      if (compressed.length < plain.length) encoded = compressed;
+    } catch {
+      encoded = plain;
+    }
   }
-  const hash = "#" + encoded;
-  return hash.length <= LINK_HASH_LIMIT ? hash : null;
+  return encoded.length <= LINK_HASH_LIMIT ? "#" + encoded : null;
 }
 
 async function readHash() {
   if (location.hash.length < 2) return null;
-  if (location.hash.length > LINK_HASH_LIMIT) {
+  if (location.hash.length - 1 > LINK_HASH_LIMIT) {
     return { ...emptyState(), tooLarge: true };
   }
   const params = new URLSearchParams(location.hash.slice(1));
@@ -182,6 +185,10 @@ async function readHash() {
     state.tooLarge = true;
   }
   return state;
+}
+
+function clearHash() {
+  history.replaceState(null, "", location.pathname + location.search);
 }
 
 function emptyState() {
@@ -410,6 +417,7 @@ async function onReady(readyInfo) {
       const typed = ui.input.value;
       applyState(state);
       ui.input.value = typed;
+      clearHash();
     }
   }
   setControlsEnabled(true);
@@ -570,8 +578,10 @@ async function copy(text, button, done) {
   try {
     await navigator.clipboard.writeText(text);
     flash(button, done);
+    return true;
   } catch (error) {
     flash(button, "Copy failed");
+    return false;
   }
 }
 
@@ -597,8 +607,10 @@ ui.copyLink.addEventListener("click", async () => {
     }
     const shareURL = new URL(location.href);
     shareURL.hash = hash;
-    ui.linkStatus.textContent = `The link is ${shareURL.href.length.toLocaleString("en-US")} characters long.`;
-    await copy(shareURL.href, ui.copyLink, "Copied");
+    const length = shareURL.href.length.toLocaleString("en-US");
+    ui.linkStatus.textContent = (await copy(shareURL.href, ui.copyLink, "Copied"))
+      ? `The link is ${length} characters long.`
+      : `The browser did not allow copying the ${length}-character link.`;
   } catch {
     ui.linkStatus.textContent = "Could not create the share link.";
   } finally {
@@ -615,6 +627,7 @@ window.addEventListener("hashchange", async () => {
     const state = await readHash();
     if (state) {
       applyState(state);
+      clearHash();
       convert();
     }
   } finally {
